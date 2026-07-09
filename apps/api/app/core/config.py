@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     youtube_ingestion_mode: str = "local_research"
     llm_provider: str = "mock"
     log_level: str = "INFO"
+    job_step_stale_after_seconds: int = 300
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

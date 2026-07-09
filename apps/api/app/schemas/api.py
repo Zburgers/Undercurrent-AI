@@ -113,6 +113,10 @@ class ReportResponse(BaseModel):
     created_at: datetime
 
 
+class ReportsResponse(BaseModel):
+    reports: list[ReportResponse]
+
+
 class GenerateReportRequest(BaseModel):
     report_type: str = "summary"
 

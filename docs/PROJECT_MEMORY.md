@@ -2,7 +2,7 @@
 
 ## Current State
 
-A Dockerized vertical slice is runnable. The Next.js intake page creates a persisted video ingestion job; FastStream/Redis dispatches a deterministic mock worker; Postgres stores job state, transcript segments, comments, keyframes, and semantic graph data; the dashboard renders the graph, timeline, community signals, evidence-backed answer, and Markdown export.
+A Dockerized vertical slice is runnable. The Next.js intake page creates a persisted video ingestion job; FastStream/Redis dispatches a deterministic mock worker; Postgres stores job state, transcript segments, comments, keyframes, OCR, comment clusters, semantic graph data, reports, and saved exports; the dashboard renders the graph, timeline, community signals, evidence-backed answer, reports, and Markdown export.
 
 The local stack uses non-conflicting host ports: frontend 13000, API 18000, Postgres 15432, Redis 16379, MinIO 19000/19001, and Qdrant 6333/6334.
 
@@ -25,15 +25,14 @@ The local stack uses non-conflicting host ports: frontend 13000, API 18000, Post
 
 * The starting directory was empty; there was no existing Git repository or application code.
 * Real yt-dlp, FFmpeg, model inference, OCR, Qdrant indexing, and hosted LLM integrations are not yet implemented.
-* Alembic is scaffolded; the initial schema is currently created at API startup and needs a generated initial migration.
-* The mock pipeline marks stages complete before final output persistence, so production idempotency semantics need hardening.
+* The initial Alembic migration is complete and compatible with the original startup-created development schema. API startup runs migrations; workers wait for the API health check.
+* Mock worker stages use database claims and commit output plus terminal-step status in one transaction. Stale running claims can be recovered after the configured timeout.
 
 ## Next Recommended Tasks
 
-1. Generate the complete Alembic initial migration and move schema creation out of API startup.
-2. Implement the real compliance-aware metadata, captions, comments, frame, OCR, embedding, and Qdrant adapters.
-3. Add missing relational entities, full API coverage, API integration tests, and frontend component tests.
-4. Harden worker step transitions so output persistence precedes terminal completion.
+1. Implement the real compliance-aware metadata, captions, comments, frame, OCR, embedding, and Qdrant adapters.
+2. Replace mock evidence retrieval and report generation with model-provider adapters while retaining evidence constraints.
+3. Add API integration tests and frontend component tests; `npm run lint` still needs an ESLint configuration for Next 15.
 
 ## Important Files
 
@@ -43,4 +42,5 @@ The local stack uses non-conflicting host ports: frontend 13000, API 18000, Post
 * `docker-compose.yml`
 * `apps/api/app/api/routes.py`
 * `apps/api/app/worker/mock_pipeline.py`
+* `apps/api/alembic/versions/0001_initial.py`
 * `apps/web/app/dashboard/[videoId]/page.tsx`
