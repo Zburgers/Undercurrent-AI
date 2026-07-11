@@ -15,6 +15,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  videos: () => request<Video[]>("/api/videos"),
   createVideo: (url: string) => request<{ video_id: string; job_id: string; status: string }>("/api/videos", { method: "POST", body: JSON.stringify({ url }) }),
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
   video: (id: string) => request<Video>(`/api/videos/${id}`),
