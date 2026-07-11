@@ -1,17 +1,11 @@
-import asyncio
-from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import select
 
-from app.core.enums import JobStatus, REQUIRED_STEPS, StepStatus
-from app.db.session import SessionLocal
 from app.models import (
     AnalysisReport,
     Comment,
     CommentCluster,
-    IngestionJob,
-    JobStep,
     Keyframe,
     OcrSegment,
     SemanticEdge,
@@ -19,62 +13,17 @@ from app.models import (
     TranscriptSegment,
     Video,
 )
-from app.services.jobs import claim_step, complete_claimed_step, fail_claimed_step
+from app.services.indexing import index_video_evidence
 
 
 async def run_mock_pipeline(job_id: UUID) -> None:
-    """Populate deterministic evidence, committing each stage's data and completion together."""
-    for step_name in REQUIRED_STEPS:
-        async with SessionLocal.begin() as session:
-            claimed = await claim_step(session, job_id, step_name)
-        if not claimed:
-            async with SessionLocal() as session:
-                step = await session.scalar(
-                    select(JobStep.status).where(
-                        JobStep.job_id == job_id, JobStep.step_name == step_name
-                    )
-                )
-            if step == StepStatus.COMPLETE.value:
-                continue
-            return
+    """Compatibility entry point for deterministic fixture ingestion."""
+    from app.worker.pipeline import MockStageProvider, run_pipeline
 
-        try:
-            async with SessionLocal.begin() as session:
-                job = await session.scalar(
-                    select(IngestionJob).where(IngestionJob.id == job_id).with_for_update()
-                )
-                if job is None:
-                    return
-                video = await session.get(Video, job.video_id)
-                if video is None:
-                    raise RuntimeError("Video does not exist")
-                await _persist_mock_stage(session, video, step_name)
-                await complete_claimed_step(session, job, step_name)
-        except Exception as error:
-            async with SessionLocal.begin() as session:
-                await fail_claimed_step(session, job_id, step_name, str(error))
-            return
-        await asyncio.sleep(0.12)
-
-    async with SessionLocal.begin() as session:
-        job = await session.scalar(
-            select(IngestionJob).where(IngestionJob.id == job_id).with_for_update()
-        )
-        if job is None:
-            return
-        statuses = (
-            await session.scalars(select(JobStep.status).where(JobStep.job_id == job.id))
-        ).all()
-        if statuses and all(status == StepStatus.COMPLETE.value for status in statuses):
-            job.status = JobStatus.READY.value
-            job.progress_percent = 100
-            job.finished_at = datetime.now(timezone.utc)
-            video = await session.get(Video, job.video_id)
-            if video is not None:
-                video.status = JobStatus.READY.value
+    await run_pipeline(job_id, MockStageProvider())
 
 
-async def _persist_mock_stage(session, video: Video, step_name: str) -> None:
+async def persist_mock_stage(session, video: Video, step_name: str) -> None:
     if step_name == "metadata_fetch":
         video.title = f"YouTube analysis: {video.external_video_id}"
         video.channel_name = "Mock research channel"
@@ -182,6 +131,8 @@ async def _persist_mock_stage(session, video: Video, step_name: str) -> None:
                 )
             ]
         )
+    elif step_name == "qdrant_index":
+        await index_video_evidence(session, video)
     elif step_name == "comment_cluster":
         comments = (
             await session.scalars(

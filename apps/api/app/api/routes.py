@@ -5,10 +5,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import SessionLocal, get_session
+from app.core.config import get_settings
+from app.core.enums import REQUIRED_STEPS
 from app.models import (
     AnalysisReport,
     Comment,
@@ -42,6 +44,8 @@ from app.schemas.api import (
     VideoResponse,
 )
 from app.services.jobs import create_video_job
+from app.services.analysis import get_analysis_provider
+from app.services.retrieval import retrieve_evidence
 from app.services.youtube import extract_youtube_video_id
 from app.worker.broker import broker
 
@@ -62,7 +66,9 @@ async def create_video(
     payload: CreateVideoRequest, session: AsyncSession = Depends(get_session)
 ) -> CreateVideoResponse:
     external_video_id = extract_youtube_video_id(payload.url)
-    video, job, created = await create_video_job(session, payload.url, external_video_id)
+    video, job, created = await create_video_job(
+        session, payload.url, external_video_id, payload.ingestion_mode.value
+    )
     if created:
         await broker.publish(str(job.id), "video.submitted")
     return CreateVideoResponse(video_id=video.id, job_id=job.id, status=job.status)
@@ -83,6 +89,24 @@ async def get_video(video_id: UUID, session: AsyncSession = Depends(get_session)
     )
 
 
+@router.get("/videos", response_model=list[VideoResponse])
+async def list_videos(session: AsyncSession = Depends(get_session)) -> list[VideoResponse]:
+    rows = (
+        await session.scalars(select(Video).order_by(Video.created_at.desc()).limit(100))
+    ).all()
+    return [
+        VideoResponse(
+            id=row.id,
+            title=row.title,
+            channel_name=row.channel_name,
+            duration_seconds=row.duration_seconds,
+            thumbnail_url=row.thumbnail_url,
+            status=row.status,
+        )
+        for row in rows
+    ]
+
+
 @router.get("/jobs/{job_id}", response_model=JobResponse)
 async def get_job(job_id: UUID, session: AsyncSession = Depends(get_session)) -> JobResponse:
     job = await session.get(IngestionJob, job_id)
@@ -90,12 +114,20 @@ async def get_job(job_id: UUID, session: AsyncSession = Depends(get_session)) ->
         raise missing("Job")
     steps = (
         await session.scalars(
-            select(JobStep).where(JobStep.job_id == job.id).order_by(JobStep.created_at)
+            select(JobStep)
+            .where(JobStep.job_id == job.id)
+            .order_by(
+                case(
+                    {name: index for index, name in enumerate(REQUIRED_STEPS)},
+                    value=JobStep.step_name,
+                )
+            )
         )
     ).all()
     return JobResponse(
         id=job.id,
         video_id=job.video_id,
+        ingestion_mode=job.ingestion_mode,
         status=job.status,
         current_step=job.current_step,
         progress_percent=job.progress_percent,
@@ -233,27 +265,23 @@ async def ask(
 ) -> AskResponse:
     if not await session.get(Video, video_id):
         raise missing("Video")
-    segments = (
-        await session.scalars(
-            select(TranscriptSegment)
-            .where(TranscriptSegment.video_id == video_id)
-            .order_by(TranscriptSegment.start_time)
-        )
-    ).all()
-    if not segments:
+    retrieved = await retrieve_evidence(session, video_id, payload.query)
+    if not retrieved:
         raise HTTPException(status_code=409, detail="Video evidence is not ready yet.")
     evidence = [
         Evidence(
-            source_type="transcript_segment",
-            source_id=s.id,
-            start_time=s.start_time,
-            end_time=s.end_time,
-            text=s.text,
-            score=round(0.95 - index * 0.08, 2),
+            source_type=item.source_type,
+            source_id=item.source_id,
+            start_time=item.start_time,
+            end_time=item.end_time,
+            text=item.text,
+            score=item.score,
         )
-        for index, s in enumerate(segments[:3])
+        for item in retrieved
     ]
-    answer = "## Evidence-backed answer\n\nThe most useful idea is to treat each stream as evidence, then connect it through timestamps. The job pipeline stays recoverable by persisting state before emitting the next event. [transcript: 80-180s]"
+    answer = await get_analysis_provider(get_settings().llm_provider).answer(
+        payload.query, retrieved
+    )
     return AskResponse(answer_markdown=answer, evidence=evidence)
 
 
@@ -296,15 +324,19 @@ async def generate_report(
     ).all()
     if not nodes:
         raise HTTPException(status_code=409, detail="Video evidence is not ready yet.")
+    report_query = (
+        f"Create the {payload.report_type.replace('_', ' ')} report for this video. "
+        "Organize the result as concise Markdown and cite every substantive claim."
+    )
+    retrieved = await retrieve_evidence(session, video_id, report_query, limit=12)
+    body = await get_analysis_provider(get_settings().llm_provider).answer(
+        report_query, retrieved
+    )
     report = AnalysisReport(
         video_id=video_id,
         report_type=payload.report_type,
         title=f"{payload.report_type.replace('_', ' ').title()} report",
-        body_markdown="## Evidence-grounded view\n\n"
-        + "\n".join(
-            f"- **{node.label}** — {node.summary or 'Supporting evidence is available.'}"
-            for node in nodes[:4]
-        ),
+        body_markdown=body,
         source_node_ids=[str(node.id) for node in nodes[:4]],
     )
     session.add(report)
