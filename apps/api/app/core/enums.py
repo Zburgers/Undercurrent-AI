@@ -36,3 +36,14 @@ REQUIRED_STEPS = (
     "semantic_graph",
     "analysis_generate",
 )
+
+OPTIONAL_STEPS = {
+    "comments_process",
+    "frames_extract",
+    "frames_dedupe",
+    "ocr_extract",
+    "embeddings_generate",
+    "qdrant_index",
+    "comment_cluster",
+    "analysis_generate",
+}

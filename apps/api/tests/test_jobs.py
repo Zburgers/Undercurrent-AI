@@ -8,7 +8,7 @@ from app.core.enums import JobStatus, StepStatus
 from app.db.base import Base
 import app.models  # noqa: F401
 from app.models import IngestionJob, JobStep
-from app.services.jobs import claim_step, complete_claimed_step, create_video_job
+from app.services.jobs import claim_step, complete_claimed_step, create_video_job, skip_claimed_step
 
 
 @pytest.fixture
@@ -52,3 +52,28 @@ async def test_job_creation_is_idempotent_and_step_output_can_complete_after_cla
     assert step is not None
     assert step.status == StepStatus.COMPLETE.value
     assert step.attempt_count == 1
+
+
+async def test_skipped_optional_step_allows_successor_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        _, job, _ = await create_video_job(
+            session, "https://youtu.be/SkipStep001", "SkipStep001"
+        )
+    async with session_factory.begin() as session:
+        assert await claim_step(session, job.id, "metadata_fetch")
+        claimed_job = await session.get(IngestionJob, job.id)
+        assert claimed_job is not None
+        await complete_claimed_step(session, claimed_job, "metadata_fetch")
+    async with session_factory.begin() as session:
+        assert await claim_step(session, job.id, "transcript_process")
+        claimed_job = await session.get(IngestionJob, job.id)
+        assert claimed_job is not None
+        await complete_claimed_step(session, claimed_job, "transcript_process")
+    async with session_factory.begin() as session:
+        assert await claim_step(session, job.id, "comments_process")
+    async with session_factory.begin() as session:
+        await skip_claimed_step(session, job.id, "comments_process", "API unavailable")
+    async with session_factory.begin() as session:
+        assert await claim_step(session, job.id, "frames_extract")

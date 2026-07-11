@@ -3,9 +3,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.core.enums import IngestionMode
+
 
 class CreateVideoRequest(BaseModel):
     url: str = Field(min_length=10, max_length=2048)
+    ingestion_mode: IngestionMode = IngestionMode.LOCAL_RESEARCH
 
 
 class CreateVideoResponse(BaseModel):
@@ -32,6 +35,7 @@ class JobStepResponse(BaseModel):
 class JobResponse(BaseModel):
     id: UUID
     video_id: UUID
+    ingestion_mode: str
     status: str
     current_step: str | None
     progress_percent: float
